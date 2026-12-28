@@ -1,7 +1,7 @@
 @import UIKit;
-#import <objc/message.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #include "kexploit/kexploit_opa334.h"
 #include "kexploit/kutils.h"
 #include "sandbox_escape.h"
@@ -134,7 +134,6 @@ static id hook_unZipFile(id self, SEL _cmd, id zipPath, id toPath, id currentDir
             p_unzGetCurrentFileInfo64(uf, NULL, filename, sizeof(filename), NULL, 0, NULL, 0);
             NSString *name = [NSString stringWithUTF8String:filename];
             NSString *fullPath = [destPath stringByAppendingPathComponent:name];
-            BOOL isDir = NO;
             if ([name hasSuffix:@"/"]) {
                 [fm createDirectoryAtPath:fullPath withIntermediateDirectories:YES attributes:nil error:nil];
             } else {
@@ -302,23 +301,83 @@ static id hook_allApplications(id self, SEL _cmd) {
     return apps;
 }
 
-#pragma mark - Display Name Hook (NEW)
+#pragma mark - Display Name Hook (FIXED)
 static void (*orig_setAFileName)(id, SEL, NSString *) = NULL;
-static void hook_setAFileName(id self, SEL _cmd, NSString *name) {
-    NSString *bundleId = [self performSelector:NSSelectorFromString(@"bundleId")];
-    if (!bundleId) {
-        orig_setAFileName(self, _cmd, name);
-        return;
+
+static NSString *resolveContainerDisplayName(NSString *path) {
+    if (![path isKindOfClass:[NSString class]]) return nil;
+    NSArray *comps = [path pathComponents];
+    NSString *uuid = nil;
+    BOOL isData = NO;
+    BOOL isBundle = NO;
+
+    for (NSUInteger i = 0; i < comps.count; i++) {
+        if ([comps[i] isEqualToString:@"Application"] && i + 1 < comps.count) {
+            NSString *next = comps[i + 1];
+            if (next.length == 36 && [next containsString:@"-"]) {
+                uuid = next;
+                if (i >= 2 && [comps[i - 2] isEqualToString:@"Data"]) isData = YES;
+                else if (i >= 2 && [comps[i - 2] isEqualToString:@"Bundle"]) isBundle = YES;
+                break;
+            }
+        }
     }
-    NSString *bundlePath = findBundlePath(bundleId);
+    if (!uuid) return nil;
+
+    NSString *uuidPath = nil;
+    if (isData) {
+        uuidPath = [NSString stringWithFormat:@"/var/mobile/Containers/Data/Application/%@", uuid];
+    } else if (isBundle) {
+        uuidPath = [NSString stringWithFormat:@"/var/containers/Bundle/Application/%@", uuid];
+    }
+    if (!uuidPath) return nil;
+
+    NSString *bundleId = nil;
+    NSString *metaPath = [uuidPath stringByAppendingPathComponent:@".com.apple.mobile_container_manager.metadata.plist"];
+    NSDictionary *meta = [NSDictionary dictionaryWithContentsOfFile:metaPath];
+    bundleId = meta[@"MCMMetadataIdentifier"];
+
     NSString *displayName = nil;
-    if (bundlePath) {
-        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[bundlePath stringByAppendingPathComponent:@"Info.plist"]];
-        displayName = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
+    if (bundleId) {
+        NSString *bundlePath = findBundlePath(bundleId);
+        if (bundlePath) {
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[bundlePath stringByAppendingPathComponent:@"Info.plist"]];
+            displayName = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
+        }
     }
-    if (!displayName) displayName = bundleId;
-    NSString *combined = [NSString stringWithFormat:@"%@ - %@", displayName, bundleId];
-    orig_setAFileName(self, _cmd, combined);
+
+    if (displayName && bundleId) {
+        return [NSString stringWithFormat:@"%@ (%@)", displayName, bundleId];
+    } else if (bundleId) {
+        return bundleId;
+    } else if (displayName) {
+        return displayName;
+    }
+    return nil;
+}
+
+static void hook_setAFileName(id self, SEL _cmd, NSString *name) {
+    NSString *finalName = name;
+    @try {
+        NSString *path = nil;
+        if ([self respondsToSelector:NSSelectorFromString(@"filePath")]) {
+            path = [self performSelector:NSSelectorFromString(@"filePath")];
+        }
+        if (![path isKindOfClass:[NSString class]] && [self respondsToSelector:NSSelectorFromString(@"path")]) {
+            path = [self performSelector:NSSelectorFromString(@"path")];
+        }
+        if ([path isKindOfClass:[NSString class]]) {
+            NSString *resolved = resolveContainerDisplayName(path);
+            if (resolved.length > 0) {
+                finalName = resolved;
+            }
+        }
+    } @catch (NSException *e) {
+        NSLog(@"[Tweak] hook_setAFileName error: %@", e);
+    }
+    if (orig_setAFileName) {
+        orig_setAFileName(self, _cmd, finalName);
+    }
 }
 
 #pragma mark - License / Integrity Bypass
@@ -450,11 +509,13 @@ __attribute__((constructor)) static void initTweak(void) {
         if (m) orig_allApplications = method_setImplementation(m, (IMP)hook_allApplications);
     }
 
-    // Display Name hook
+    // Display Name hook (FIXED cast)
     Class fileItemClass = NSClassFromString(@"FileItem");
     if (fileItemClass) {
         Method m = class_getInstanceMethod(fileItemClass, NSSelectorFromString(@"setAFileName:"));
-        if (m) orig_setAFileName = method_setImplementation(m, (IMP)hook_setAFileName);
+        if (m) {
+            orig_setAFileName = (void (*)(id, SEL, NSString *))method_setImplementation(m, (IMP)hook_setAFileName);
+        }
     }
 
     // Alert bypass
