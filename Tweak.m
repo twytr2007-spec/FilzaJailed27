@@ -1,4 +1,5 @@
 @import UIKit;
+#import <objc/message.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #include "kexploit/kexploit_opa334.h"
