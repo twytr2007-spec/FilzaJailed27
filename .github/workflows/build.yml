@@ -13,12 +13,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # ✅ الخطوة الجديدة: إزالة رابط openssl@1.1 القديم قبل تثبيت Theos
-      - name: Fix Homebrew OpenSSL symlink
+      # ✅ تثبيت Xcode 15.4 يدوياً لتجنب تعارض الـ SDK مع كود الثغرة
+      - name: Install Xcode 15.4
         run: |
-          brew unlink openssl@1.1 || true
-          brew unlink openssl || true
-          brew link --overwrite openssl@3 || true
+          brew install xcodesorg/made/xcodes
+          sudo xcodes install 15.4 --select
+          sudo xcode-select -s /Applications/Xcode_15.4.app
+          sudo xcodebuild -runFirstLaunch
+
+      - name: Verify Xcode version
+        run: xcodebuild -version
 
       - name: Setup Theos
         uses: waruhachi/theos-action@v2.6.6
