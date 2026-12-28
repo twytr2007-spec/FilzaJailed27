@@ -303,7 +303,7 @@ static id hook_allApplications(id self, SEL _cmd) {
 }
 
 #pragma mark - Display Name Hook (NEW)
-static IMP orig_setAFileName = NULL;
+static void (*orig_setAFileName)(id, SEL, NSString *) = NULL;
 static void hook_setAFileName(id self, SEL _cmd, NSString *name) {
     NSString *bundleId = [self performSelector:NSSelectorFromString(@"bundleId")];
     if (!bundleId) {
