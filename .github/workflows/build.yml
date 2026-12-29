@@ -13,9 +13,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # ✅ تثبيت Xcode 15.4 يدوياً لتجنب تعارض الـ SDK مع كود الثغرة
-      - name: Install Xcode 15.4
+      - name: Fix Homebrew OpenSSL & Install Xcode 15.4
         run: |
+          brew unlink openssl@1.1 || true
+          brew unlink openssl || true
+          brew link --overwrite openssl@3 || true
+          brew uninstall xcodes || true
           brew install xcodesorg/made/xcodes
           sudo xcodes install 15.4 --select
           sudo xcode-select -s /Applications/Xcode_15.4.app
@@ -51,9 +54,20 @@ jobs:
           unzip -q base_filza.ipa -d ipa_extracted
           APP_PATH=$(find ipa_extracted/Payload -name "*.app" -type d | head -n 1)
           cp "${{ steps.find_dylib.outputs.dylib_path }}" "$APP_PATH/"
-          brew install insert_dylib || true
+
+          # بناء أداة insert_dylib من المصدر بدلاً من Homebrew لضمان توفرها
+          git clone https://github.com/tyilo/insert_dylib.git /tmp/insert_dylib
+          xcodebuild -project /tmp/insert_dylib/insert_dylib.xcodeproj \
+            -scheme insert_dylib \
+            -configuration Release \
+            -derivedDataPath /tmp/insert_dylib/build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          INSERT_DYLIB=$(find /tmp/insert_dylib/build -name "insert_dylib" -type f | head -n 1)
+
           BINARY_NAME=$(defaults read "$APP_PATH/Info" CFBundleExecutable)
-          insert_dylib --inplace --strip-codesig "@executable_path/FilzaApplySandboxExt.dylib" "$APP_PATH/$BINARY_NAME" || true
+          "$INSERT_DYLIB" --inplace --strip-codesig "@executable_path/FilzaApplySandboxExt.dylib" "$APP_PATH/$BINARY_NAME"
+
           cd ipa_extracted
           zip -qr ../FilzaJailed27-unsigned.ipa Payload
           cd ..
